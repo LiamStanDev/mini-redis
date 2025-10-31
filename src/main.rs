@@ -36,29 +36,32 @@ async fn main() {
 }
 
 async fn handle_connection(mut stream: TcpStream) -> anyhow::Result<()> {
-    let mut buf = [0; 512];
-    let read_len = stream.read(&mut buf).await?;
+    loop {
+        let mut buf = [0; 512];
+        let read_len = stream.read(&mut buf).await?;
+        if read_len == 0 {
+            return Ok(());
+        }
 
-    println!("received: {}", String::from_utf8_lossy(&buf[..read_len]));
+        println!("received: {}", String::from_utf8_lossy(&buf[..read_len]));
 
-    let data = Resp::parse(&buf[..read_len]);
+        let data = Resp::parse(&buf[..read_len]);
 
-    match data.parse_command() {
-        Ok(cmd) => match cmd {
-            Command::Ping => {
-                let response = b"+PONG\r\n";
-                stream.write_all(response).await?;
+        match data.parse_command() {
+            Ok(cmd) => match cmd {
+                Command::Ping => {
+                    let response = b"+PONG\r\n";
+                    stream.write_all(response).await?;
+                }
+                Command::Echo(msg) => {
+                    let response = format!("+{}\r\n", msg);
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                }
+            },
+            Err(e) => {
+                let error_response = format!("-ERR parse error: {}\r\n", e);
+                stream.write_all(error_response.as_bytes()).await?;
             }
-            Command::Echo(msg) => {
-                let response = format!("+{}\r\n", msg);
-                stream.write_all(response.as_bytes()).await.unwrap();
-            }
-        },
-        Err(e) => {
-            let error_response = format!("-ERR parse error: {}\r\n", e);
-            stream.write_all(error_response.as_bytes()).await?;
         }
     }
-
-    Ok(())
 }
