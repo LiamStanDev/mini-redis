@@ -1,6 +1,7 @@
 #![allow(unused_imports)]
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::thread;
 
 fn main() {
     // You can use print statements as follows for debugging, they'll be visible when running tests.
@@ -10,8 +11,10 @@ fn main() {
 
     let listener = TcpListener::bind("127.0.0.1:6379").unwrap();
 
+    let mut thread_handles = Vec::new();
+
     for stream in listener.incoming() {
-        match stream {
+        let handle = thread::spawn(move || match stream {
             Ok(mut stream) => {
                 println!("accepted new connection");
                 let mut buf = [0; 512];
@@ -31,6 +34,14 @@ fn main() {
             Err(e) => {
                 println!("error: {}", e);
             }
-        }
+        });
+
+        thread_handles.push(handle);
     }
+
+    for t in thread_handles {
+        t.join().unwrap();
+    }
+
+    println!("Bye~")
 }
