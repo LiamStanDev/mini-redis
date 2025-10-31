@@ -1,5 +1,5 @@
 #![allow(unused_imports)]
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::TcpListener;
 
 fn main() {
@@ -14,9 +14,19 @@ fn main() {
         match stream {
             Ok(mut stream) => {
                 println!("accepted new connection");
-                if let Err(e) = stream.write_all(b"+PONG\r\n") {
-                    println!("error: {}", e)
+                let mut buf = [0; 512];
+                loop {
+                    let read_len = stream.read(&mut buf).unwrap();
+                    if read_len == 0 {
+                        break;
+                    }
+
+                    if stream.write_all(b"+PONG\r\n").is_err() {
+                        break;
+                    }
                 }
+
+                println!("closed connection")
             }
             Err(e) => {
                 println!("error: {}", e);
