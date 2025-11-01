@@ -7,6 +7,7 @@ mod protocol;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use error::Result;
 use protocol::{Command, Resp};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -50,7 +51,7 @@ async fn main() {
 async fn handle_connection(
     mut conn: Connection,
     storage: Arc<Mutex<HashMap<String, String>>>,
-) -> anyhow::Result<()> {
+) -> Result<()> {
     loop {
         let frame = match conn.read_frame().await? {
             Some(frame) => frame,
@@ -77,7 +78,7 @@ async fn handle_connection(
                         conn.write_frame(&Resp::BulkString(val.clone())).await?;
                     }
                     None => {
-                        conn.write_frame(&Resp::BulkString("".into())).await?;
+                        conn.write_frame(&Resp::Null).await?;
                     }
                 },
             },

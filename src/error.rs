@@ -1,9 +1,24 @@
-#[allow(dead_code)]
+pub type Result<T> = std::result::Result<T, RedisError>;
+
 #[derive(thiserror::Error, Debug)]
 pub enum RedisError {
-    #[error("Parse error: {0}")]
-    Parse(String),
+    // === 客戶端錯誤（返回給用戶）===
+    #[error("unknown command '{0}'")]
+    UnknownCommand(String),
 
-    #[error("Invalid command: {0}")]
+    #[error("wrong number of arguments for '{0}'")]
+    WrongArgCount(String),
+
+    #[error("invalid command: {0}")]
     InvalidCommand(String),
+
+    #[error("Protocol error: {0}")]
+    ProtocolError(String),
+
+    // === 服務器內部錯誤（記錄日誌）===
+    #[error("IO error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("Connection closed")]
+    ConnectionClosed,
 }

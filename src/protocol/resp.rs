@@ -1,16 +1,16 @@
-use crate::error::RedisError;
+use crate::error::{RedisError, Result};
 use crate::protocol::Command;
-use anyhow::{Error, Result};
 
 #[derive(Debug)]
 pub enum Resp {
     SimpleString(String),
     BulkString(String),
     Arrays(Vec<Resp>),
+    Null,
 }
 
 impl Resp {
-    pub fn try_parse(buf: &[u8]) -> Result<Option<(Resp, usize)>, RedisError> {
+    pub fn try_parse(buf: &[u8]) -> crate::Result<Option<(Resp, usize)>> {
         if buf.is_empty() {
             return Ok(None);
         }
@@ -19,17 +19,22 @@ impl Resp {
             // Simple String
             b'+' => Resp::parse_simple_string(buf),
             // Bulk String
-            b'$' => Resp::parse_bulk_string(buf),
+            b'$' => {
+                if buf.len() >= 5 && &buf[0..5] == b"$-1\r\n" {
+                    return Ok(Some((Resp::Null, 5)));
+                }
+                Resp::parse_bulk_string(buf)
+            }
             // Array
             b'*' => Resp::parse_array(buf),
-            _ => Err(RedisError::InvalidCommand(format!(
-                "unknown type byte: {}",
+            _ => Err(RedisError::ProtocolError(format!(
+                "unknown type byte: {:?}",
                 buf[0]
             ))),
         }
     }
 
-    fn parse_simple_string(buf: &[u8]) -> Result<Option<(Resp, usize)>, RedisError> {
+    fn parse_simple_string(buf: &[u8]) -> Result<Option<(Resp, usize)>> {
         for i in 1..buf.len() - 1 {
             if buf[i] == b'\r' && buf[i + 1] == b'\n' {
                 let s = String::from_utf8_lossy(&buf[1..i]).to_string();
@@ -40,7 +45,7 @@ impl Resp {
         Ok(None)
     }
 
-    fn parse_bulk_string(buf: &[u8]) -> Result<Option<(Resp, usize)>, RedisError> {
+    fn parse_bulk_string(buf: &[u8]) -> Result<Option<(Resp, usize)>> {
         let mut i = 1;
         while i < buf.len() - 1 {
             if buf[i] == b'\r' && buf[i + 1] == b'\n' {
@@ -53,9 +58,9 @@ impl Resp {
         }
 
         let len_str = String::from_utf8_lossy(&buf[1..i]);
-        let len: usize = len_str
-            .parse()
-            .map_err(|_| RedisError::InvalidCommand("invalid bulk string length".into()))?;
+        let len: usize = len_str.parse().map_err(|_| {
+            RedisError::ProtocolError(format!("invalid bulk string length: {}", len_str))
+        })?;
 
         i += 2; // 跳過 \r\n
 
@@ -69,7 +74,7 @@ impl Resp {
         Ok(Some((Resp::BulkString(s), required)))
     }
 
-    fn parse_array(buf: &[u8]) -> Result<Option<(Resp, usize)>, RedisError> {
+    fn parse_array(buf: &[u8]) -> Result<Option<(Resp, usize)>> {
         let mut i = 1;
         while i < buf.len() - 1 {
             if buf[i] == b'\r' && buf[i + 1] == b'\n' {
@@ -83,9 +88,9 @@ impl Resp {
         }
 
         let count_str = String::from_utf8_lossy(&buf[1..i]);
-        let count: usize = count_str
-            .parse()
-            .map_err(|_| RedisError::InvalidCommand("invalid array count".into()))?;
+        let count: usize = count_str.parse().map_err(|_| {
+            RedisError::ProtocolError(format!("invalid array length: {}", count_str))
+        })?;
 
         i += 2;
 
@@ -107,7 +112,7 @@ impl Resp {
         Ok(Some((Resp::Arrays(elements), i)))
     }
 
-    pub fn parse_command(&self) -> Result<Command, RedisError> {
+    pub fn parse_command(&self) -> Result<Command> {
         match self {
             Resp::Arrays(arr) => {
                 let cmd_str = match &arr[0] {
@@ -123,9 +128,9 @@ impl Resp {
                     "PING" => Ok(Command::Ping),
                     "ECHO" => {
                         if arr.len() < 2 {
-                            return Err(RedisError::InvalidCommand(
-                                "ECHO command requires an argument".to_string(),
-                            ));
+                            return Err(RedisError::WrongArgCount(format!(
+                                "ECHO requires one argument"
+                            )));
                         }
 
                         match &arr[1] {
@@ -133,7 +138,7 @@ impl Resp {
                                 Ok(Command::Echo(s.clone()))
                             }
                             _ => Err(RedisError::InvalidCommand(
-                                "command must be a string".to_string(),
+                                "wrong argument type".to_string(),
                             )),
                         }
                     }
@@ -187,8 +192,9 @@ impl Resp {
             }
             Resp::SimpleString(s) | Resp::BulkString(s) => match s.to_uppercase().as_str() {
                 "PING" => Ok(Command::Ping),
-                _ => Err(RedisError::InvalidCommand(s.to_string())),
+                _ => Err(RedisError::UnknownCommand(s.clone())),
             },
+            _ => Err(RedisError::InvalidCommand("wrong command type".to_string())),
         }
     }
 
@@ -222,6 +228,7 @@ impl Resp {
                 }
                 bytes
             }
+            Resp::Null => b"$-1\r\n".to_vec(),
         }
     }
 }
@@ -297,5 +304,12 @@ mod tests {
         let input = b"@invalid\r\n";
         let result = Resp::try_parse(input);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_parse_null_bulk_string() {
+        let input = b"$-1\r\n";
+        let result = Resp::try_parse(input).unwrap();
+        assert!(matches!(result, Some((Resp::Null, 5))));
     }
 }
