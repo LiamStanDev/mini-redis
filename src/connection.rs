@@ -1,21 +1,25 @@
 use crate::error::{RedisError, Result};
 use crate::protocol::Resp;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use bytes::BytesMut;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader, BufWriter};
+use tokio::net::{tcp, TcpStream};
 use tracing::debug;
 
 const BUFFER_SIZE: usize = 4096;
 
 pub struct Connection {
-    stream: TcpStream,
-    buffer: Vec<u8>,
+    reader: BufReader<tcp::OwnedReadHalf>,
+    writer: BufWriter<tcp::OwnedWriteHalf>,
+    buffer: BytesMut,
 }
 
 impl Connection {
     pub fn new(stream: TcpStream) -> Connection {
+        let (read_helf, write_helf) = stream.into_split();
         Connection {
-            stream,
-            buffer: Vec::with_capacity(BUFFER_SIZE),
+            reader: BufReader::new(read_helf),
+            writer: BufWriter::new(write_helf),
+            buffer: BytesMut::with_capacity(BUFFER_SIZE),
         }
     }
 
@@ -27,11 +31,13 @@ impl Connection {
                 return Ok(Some(frame));
             }
 
-            // 數據不完整, 讀取更多數據
+            // 空間不足，擴充緩衝區
+            if self.buffer.capacity() - self.buffer.len() < BUFFER_SIZE {
+                self.buffer.reserve(BUFFER_SIZE);
+            }
 
-            let mut tmp_buf = [0u8; BUFFER_SIZE];
-            let n = self.stream.read(&mut tmp_buf).await?;
-            // 沒有更多數據
+            let n = self.reader.read_buf(&mut self.buffer).await?;
+
             if n == 0 {
                 if self.buffer.is_empty() {
                     return Ok(None);
@@ -39,9 +45,6 @@ impl Connection {
                     return Err(RedisError::ConnectionClosed);
                 }
             }
-
-            // BUG: Unbounded buffer growth
-            self.buffer.extend_from_slice(&tmp_buf[0..n]);
         }
     }
 
@@ -52,8 +55,8 @@ impl Connection {
 
         match Resp::try_parse(&self.buffer)? {
             Some((frame, consumed)) => {
-                let drained = self.buffer.drain(0..consumed);
-                debug!("--> {:?}", String::from_utf8_lossy(drained.as_slice()));
+                let drained = self.buffer.split_to(consumed);
+                debug!("--> {:?}", String::from_utf8_lossy(&drained));
                 Ok(Some(frame))
             }
             None => Ok(None),
@@ -62,16 +65,16 @@ impl Connection {
 
     pub async fn write_frame(&mut self, frame: &Resp) -> Result<()> {
         let bytes = frame.get_bytes();
-        self.stream.write_all(&bytes).await?;
-        self.stream.flush().await?;
+        self.writer.write_all(&bytes).await?;
+        self.writer.flush().await?;
         debug!("<-- {:?}", String::from_utf8_lossy(&bytes));
         Ok(())
     }
 
     pub async fn write_error(&mut self, msg: &str) -> Result<()> {
         let error = format!("-ERR {}\r\n", msg);
-        self.stream.write_all(error.as_bytes()).await?;
-        self.stream.flush().await?;
+        self.writer.write_all(error.as_bytes()).await?;
+        self.writer.flush().await?;
         Ok(())
     }
 }

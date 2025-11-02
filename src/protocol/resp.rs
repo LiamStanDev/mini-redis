@@ -1,9 +1,11 @@
 use crate::error::{RedisError, Result};
+use bytes::{BufMut, Bytes, BytesMut};
+use memchr::memmem;
 
 #[derive(Debug)]
 pub enum Resp {
-    SimpleString(String),
-    BulkString(String),
+    SimpleString(Bytes),
+    BulkString(Bytes),
     Arrays(Vec<Resp>),
     Null,
 }
@@ -35,71 +37,72 @@ impl Resp {
 
     pub fn extract_string(&self) -> Result<String> {
         match self {
-            Resp::SimpleString(s) | Resp::BulkString(s) => Ok(s.clone()),
+            Resp::SimpleString(b) | Resp::BulkString(b) => {
+                Ok(String::from_utf8_lossy(b).to_string())
+            }
             _ => Err(RedisError::ParseError),
         }
     }
 
     fn parse_simple_string(buf: &[u8]) -> Result<Option<(Resp, usize)>> {
-        for i in 1..buf.len() - 1 {
-            if buf[i] == b'\r' && buf[i + 1] == b'\n' {
-                let s = String::from_utf8_lossy(&buf[1..i]).to_string();
-                return Ok(Some((Resp::SimpleString(s), i + 2)));
-            }
-        }
+        // for i in 1..buf.len() - 1 {
+        //     if buf[i] == b'\r' && buf[i + 1] == b'\n' {
+        //         let s = String::from_utf8_lossy(&buf[1..i]).to_string();
+        //         return Ok(Some((Resp::SimpleString(s), i + 2)));
+        //     }
+        // }
+        //
+        // Ok(None)
 
-        Ok(None)
+        match memmem::find(buf, b"\r\n") {
+            Some(pos) if pos > 0 => {
+                let bytes = Bytes::copy_from_slice(&buf[1..pos]);
+                Ok(Some((Resp::SimpleString(bytes), pos + 2)))
+            }
+            _ => Ok(None),
+        }
     }
 
     fn parse_bulk_string(buf: &[u8]) -> Result<Option<(Resp, usize)>> {
-        let mut i = 1;
-        while i < buf.len() - 1 {
-            if buf[i] == b'\r' && buf[i + 1] == b'\n' {
-                break;
-            }
-            i += 1;
-        }
-        if i == buf.len() - 1 {
-            return Ok(None);
-        }
+        let pos = match memmem::find(&buf[1..], b"\r\n") {
+            Some(p) => p + 1,
+            None => return Ok(None),
+        };
 
-        let len_str = String::from_utf8_lossy(&buf[1..i]);
+        let len_bytes = &buf[1..pos];
+        let len_str = str::from_utf8(len_bytes).map_err(|_| {
+            RedisError::ProtocolError("invalid UTF-8 in bulk string length".to_string())
+        })?;
         let len: usize = len_str.parse().map_err(|_| {
             RedisError::ProtocolError(format!("invalid bulk string length: {}", len_str))
         })?;
 
-        i += 2; // 跳過 \r\n
+        let data_start = pos + 2; // 跳過 \r\n
+        let required = data_start + len + 2; // 數據 + \r\n
 
         // 檢查是否有足夠的數據
-        let required = i + len + 2; // 數據 + \r\n
         if buf.len() < required {
             return Ok(None);
         }
 
-        let s = String::from_utf8_lossy(&buf[i..i + len]).to_string();
-        Ok(Some((Resp::BulkString(s), required)))
+        let bytes = Bytes::copy_from_slice(&buf[data_start..data_start + len]);
+        Ok(Some((Resp::BulkString(bytes), required)))
     }
 
     fn parse_array(buf: &[u8]) -> Result<Option<(Resp, usize)>> {
-        let mut i = 1;
-        while i < buf.len() - 1 {
-            if buf[i] == b'\r' && buf[i + 1] == b'\n' {
-                break;
-            }
-            i += 1;
-        }
+        let pos = match memmem::find(&buf[1..], b"\r\n") {
+            Some(p) => p + 1,
+            None => return Ok(None),
+        };
 
-        if i == buf.len() - 1 {
-            return Ok(None);
-        }
-
-        let count_str = String::from_utf8_lossy(&buf[1..i]);
+        let count_bytes = &buf[1..pos];
+        let count_str = std::str::from_utf8(count_bytes)
+            .map_err(|_| RedisError::ProtocolError("invalid UTF-8 in array length".to_string()))?;
         let count: usize = count_str.parse().map_err(|_| {
             RedisError::ProtocolError(format!("invalid array length: {}", count_str))
         })?;
 
-        i += 2;
-
+        let mut i = pos + 2; // 跳過 \r\n
         let mut elements = Vec::with_capacity(count);
 
         // 遞迴解析每個元素
@@ -109,49 +112,79 @@ impl Resp {
                     elements.push(elem);
                     i += consumed;
                 }
-                None => {
-                    return Ok(None);
-                }
+                None => return Ok(None),
             }
         }
 
         Ok(Some((Resp::Arrays(elements), i)))
     }
 
-    pub fn get_bytes(&self) -> Vec<u8> {
+    fn serialized_size(&self) -> usize {
         match self {
-            Resp::SimpleString(s) => {
-                let mut bytes = Vec::with_capacity(s.len() + 3);
-                bytes.push(b'+');
-                bytes.extend_from_slice(s.as_bytes());
-                bytes.extend_from_slice(b"\r\n");
-                bytes
-            }
+            Resp::SimpleString(s) => 1 + s.len() + 2,
             Resp::BulkString(s) => {
-                let len_str = s.len().to_string();
-                let mut bytes = Vec::with_capacity(1 + len_str.len() + 2 + s.len() + 2);
-                bytes.push(b'$');
-                bytes.extend_from_slice(len_str.as_bytes());
-                bytes.extend_from_slice(b"\r\n");
-                bytes.extend_from_slice(s.as_bytes());
-                bytes.extend_from_slice(b"\r\n");
-                bytes
+                let len_digits = count_digits(s.len());
+                1 + len_digits + 2 + s.len() + 2
             }
             Resp::Arrays(arr) => {
-                let count_str = arr.len().to_string();
-                let mut bytes = Vec::new();
-                bytes.push(b'*');
-                bytes.extend_from_slice(count_str.as_bytes());
-                bytes.extend_from_slice(b"\r\n");
-
+                let count_digits = count_digits(arr.len());
+                let mut size = 1 + count_digits + 2;
                 for elem in arr {
-                    bytes.extend_from_slice(&elem.get_bytes());
+                    size += elem.serialized_size();
                 }
-                bytes
+                size
             }
-            Resp::Null => b"$-1\r\n".to_vec(),
+            Resp::Null => 5,
         }
     }
+
+    pub fn get_bytes(&self) -> Bytes {
+        let size = self.serialized_size();
+        let mut buf = BytesMut::with_capacity(size);
+        self.write_to(&mut buf);
+        buf.freeze()
+    }
+
+    fn write_to(&self, buf: &mut BytesMut) {
+        match self {
+            Resp::SimpleString(s) => {
+                buf.put_u8(b'+');
+                buf.extend_from_slice(s);
+                buf.extend_from_slice(b"\r\n");
+            }
+            Resp::BulkString(s) => {
+                buf.put_u8(b'$'); // 使用 put_u8 而非 push
+                buf.extend_from_slice(s.len().to_string().as_bytes());
+                buf.extend_from_slice(b"\r\n");
+                buf.extend_from_slice(s);
+                buf.extend_from_slice(b"\r\n");
+            }
+            Resp::Arrays(arr) => {
+                buf.put_u8(b'*'); // 使用 put_u8 而非 push
+                buf.extend_from_slice(arr.len().to_string().as_bytes());
+                buf.extend_from_slice(b"\r\n");
+                for elem in arr {
+                    elem.write_to(buf);
+                }
+            }
+            Resp::Null => {
+                buf.extend_from_slice(b"$-1\r\n");
+            }
+        }
+    }
+}
+
+#[inline]
+fn count_digits(mut n: usize) -> usize {
+    if n == 0 {
+        return 1;
+    }
+    let mut count = 0;
+    while n > 0 {
+        n /= 10;
+        count += 1;
+    }
+    count
 }
 
 #[cfg(test)]

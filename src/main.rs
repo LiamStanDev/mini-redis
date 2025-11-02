@@ -4,6 +4,7 @@ mod protocol;
 mod storage;
 
 use crate::connection::Connection;
+use bytes::Bytes;
 use error::Result;
 use protocol::{Command, Resp};
 use std::sync::Arc;
@@ -74,21 +75,23 @@ async fn handle_connection(mut conn: Connection, storage: Arc<Storage>) -> Resul
         match Command::from_frame(&frame) {
             Ok(cmd) => match cmd {
                 Command::Ping => {
-                    conn.write_frame(&Resp::SimpleString("PONG".to_string()))
+                    conn.write_frame(&Resp::SimpleString(Bytes::from("PONG")))
                         .await?;
                 }
                 Command::Echo(msg) => {
-                    conn.write_frame(&Resp::SimpleString(msg)).await?;
+                    conn.write_frame(&Resp::SimpleString(Bytes::from(msg)))
+                        .await?;
                 }
                 Command::Set(key, val, opts) => {
                     let expiry = opts.px.map(Duration::from_millis);
                     storage.set(&key, &val, expiry).await;
-                    conn.write_frame(&Resp::SimpleString("OK".to_string()))
+                    conn.write_frame(&Resp::SimpleString(Bytes::from("OK")))
                         .await?;
                 }
                 Command::Get(key) => match storage.get(&key).await {
                     Some(val) => {
-                        conn.write_frame(&Resp::BulkString(val.to_string())).await?;
+                        conn.write_frame(&Resp::BulkString(Bytes::from(val.to_string())))
+                            .await?;
                     }
                     None => {
                         conn.write_frame(&Resp::Null).await?;

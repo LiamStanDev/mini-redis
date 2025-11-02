@@ -17,10 +17,13 @@ pub struct SetOptions {
 impl Command {
     pub fn from_frame(frame: &Resp) -> Result<Command> {
         match frame {
-            Resp::SimpleString(s) | Resp::BulkString(s) => match s.to_uppercase().as_str() {
-                "PING" => Ok(Command::Ping),
-                _ => Err(RedisError::UnknownCommand(s.clone())),
-            },
+            Resp::SimpleString(s) | Resp::BulkString(s) => {
+                let s_str = String::from_utf8_lossy(s);
+                match s_str.to_uppercase().as_str() {
+                    "PING" => Ok(Command::Ping),
+                    _ => Err(RedisError::UnknownCommand(s_str.to_string())),
+                }
+            }
             Resp::Arrays(arr) => {
                 let cmd_str = match &arr[0] {
                     Resp::SimpleString(s) | Resp::BulkString(s) => s,
@@ -32,12 +35,13 @@ impl Command {
                 };
 
                 let args = arr.iter().skip(1);
-                match cmd_str.to_uppercase().as_str() {
+                let cmd_str_string = String::from_utf8_lossy(cmd_str);
+                match cmd_str_string.to_uppercase().as_str() {
                     "PING" => Ok(Command::Ping),
                     "ECHO" => Command::parse_echo(args),
                     "GET" => Command::parse_get(args),
                     "SET" => Command::parse_set(args),
-                    _ => Err(RedisError::UnknownCommand(cmd_str.to_string())),
+                    _ => Err(RedisError::UnknownCommand(cmd_str_string.to_string())),
                 }
             }
             _ => Err(RedisError::InvalidCommand("wrong command type".to_string())),
