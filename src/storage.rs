@@ -1,42 +1,53 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tokio::sync::RwLock;
+
 pub struct Storage {
-    container: HashMap<String, Entry>,
+    container: RwLock<HashMap<String, Entry>>,
 }
 
 impl Storage {
     pub fn new() -> Storage {
         Storage {
-            container: HashMap::new(),
+            container: RwLock::new(HashMap::new()),
         }
     }
 
-    pub fn get(&self, key: &str) -> Option<&str> {
-        self.container
-            .get(key)
-            .and_then(|Entry { val, expire_at }| {
-                expire_at.map_or(Some(val.as_str()), |timestamp| {
-                    if timestamp >= Instant::now() {
-                        Some(val.as_str())
-                    } else {
-                        None
-                    }
-                })
-            })
+    pub async fn get(&self, key: &str) -> Option<Arc<String>> {
+        let container = self.container.read().await;
+
+        if let Some(entry) = container.get(key) {
+            if let Some(timestamp) = entry.expire_at {
+                if timestamp <= Instant::now() {
+                    return None;
+                }
+            }
+            Some(entry.val.clone())
+        } else {
+            None
+        }
     }
 
-    pub fn set(&mut self, key: &str, val: &str, expiry: Option<Duration>) {
+    pub async fn set(&self, key: &str, val: &str, expiry: Option<Duration>) {
+        let mut container = self.container.write().await;
         let entry = Entry {
-            val: val.to_string(),
+            val: Arc::new(val.to_string()),
             expire_at: expiry.map(|dur| Instant::now() + dur),
         };
 
-        self.container.insert(key.to_string(), entry);
+        container.insert(key.to_string(), entry);
+    }
+
+    pub async fn cleanup_expired(&self) {
+        let mut container = self.container.write().await;
+
+        container.retain(|_, entry| entry.expire_at.is_none_or(|t| t > Instant::now()));
     }
 }
 
 struct Entry {
-    val: String,
+    val: Arc<String>,
     expire_at: Option<Instant>,
 }

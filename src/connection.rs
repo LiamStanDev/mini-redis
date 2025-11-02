@@ -2,7 +2,9 @@ use crate::error::{RedisError, Result};
 use crate::protocol::Resp;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tracing::{debug, info};
+use tracing::debug;
+
+const BUFFER_SIZE: usize = 4096;
 
 pub struct Connection {
     stream: TcpStream,
@@ -13,7 +15,7 @@ impl Connection {
     pub fn new(stream: TcpStream) -> Connection {
         Connection {
             stream,
-            buffer: Vec::with_capacity(4096),
+            buffer: Vec::with_capacity(BUFFER_SIZE),
         }
     }
 
@@ -26,7 +28,8 @@ impl Connection {
             }
 
             // 數據不完整, 讀取更多數據
-            let mut tmp_buf = [0u8; 4096];
+
+            let mut tmp_buf = [0u8; BUFFER_SIZE];
             let n = self.stream.read(&mut tmp_buf).await?;
             // 沒有更多數據
             if n == 0 {
@@ -37,6 +40,7 @@ impl Connection {
                 }
             }
 
+            // BUG: Unbounded buffer growth
             self.buffer.extend_from_slice(&tmp_buf[0..n]);
         }
     }
@@ -59,6 +63,7 @@ impl Connection {
     pub async fn write_frame(&mut self, frame: &Resp) -> Result<()> {
         let bytes = frame.get_bytes();
         self.stream.write_all(&bytes).await?;
+        self.stream.flush().await?;
         debug!("<-- {:?}", String::from_utf8_lossy(&bytes));
         Ok(())
     }
@@ -66,6 +71,7 @@ impl Connection {
     pub async fn write_error(&mut self, msg: &str) -> Result<()> {
         let error = format!("-ERR {}\r\n", msg);
         self.stream.write_all(error.as_bytes()).await?;
+        self.stream.flush().await?;
         Ok(())
     }
 }

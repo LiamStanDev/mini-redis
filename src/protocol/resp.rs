@@ -1,5 +1,4 @@
 use crate::error::{RedisError, Result};
-use crate::protocol::Command;
 
 #[derive(Debug)]
 pub enum Resp {
@@ -143,6 +142,7 @@ impl Resp {
                 let mut bytes = Vec::new();
                 bytes.push(b'*');
                 bytes.extend_from_slice(count_str.as_bytes());
+                bytes.extend_from_slice(b"\r\n");
 
                 for elem in arr {
                     bytes.extend_from_slice(&elem.get_bytes());

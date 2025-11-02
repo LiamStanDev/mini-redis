@@ -37,7 +37,7 @@ impl Command {
                     "ECHO" => Command::parse_echo(args),
                     "GET" => Command::parse_get(args),
                     "SET" => Command::parse_set(args),
-                    _ => Err(RedisError::InvalidCommand(cmd_str.to_string())),
+                    _ => Err(RedisError::UnknownCommand(cmd_str.to_string())),
                 }
             }
             _ => Err(RedisError::InvalidCommand("wrong command type".to_string())),
@@ -47,7 +47,7 @@ impl Command {
     fn parse_echo<'a>(mut args: impl Iterator<Item = &'a Resp>) -> Result<Command> {
         let msg = args
             .next()
-            .ok_or_else(|| RedisError::WrongArgCount("ECHO requires one argument".to_string()))
+            .ok_or_else(|| RedisError::WrongArgsCount("ECHO requires one argument".to_string()))
             .and_then(|resp| resp.extract_string())?;
 
         Ok(Command::Echo(msg))
@@ -56,7 +56,7 @@ impl Command {
     fn parse_get<'a>(mut args: impl Iterator<Item = &'a Resp>) -> Result<Command> {
         let key = args
             .next()
-            .ok_or_else(|| RedisError::WrongArgCount("GET requires key".to_string()))
+            .ok_or_else(|| RedisError::WrongArgsCount("GET requires key".to_string()))
             .and_then(|resp| resp.extract_string())?;
 
         Ok(Command::Get(key))
@@ -65,12 +65,12 @@ impl Command {
     fn parse_set<'a>(mut args: impl Iterator<Item = &'a Resp>) -> Result<Command> {
         let key = args
             .next()
-            .ok_or_else(|| RedisError::WrongArgCount("SET requires key".to_string()))
+            .ok_or_else(|| RedisError::WrongArgsCount("SET requires key".to_string()))
             .and_then(|resp| resp.extract_string())?;
 
         let value = args
             .next()
-            .ok_or_else(|| RedisError::WrongArgCount("SET requires value".to_string()))
+            .ok_or_else(|| RedisError::WrongArgsCount("SET requires value".to_string()))
             .and_then(|resp| resp.extract_string())?;
 
         let mut opts = SetOptions { px: None };
@@ -81,7 +81,7 @@ impl Command {
                     let expiry: u64 = args
                         .next()
                         .ok_or_else(|| {
-                            RedisError::WrongArgCount("PX requires expiry time".to_string())
+                            RedisError::WrongArgsCount("PX requires expiry time".to_string())
                         })
                         .and_then(|resp| resp.extract_string())?
                         .parse()

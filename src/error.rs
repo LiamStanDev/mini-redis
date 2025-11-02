@@ -6,8 +6,8 @@ pub enum RedisError {
     #[error("unknown command '{0}'")]
     UnknownCommand(String),
 
-    #[error("wrong number of arguments for '{0}'")]
-    WrongArgCount(String),
+    #[error("wrong number of argument: {0}")]
+    WrongArgsCount(String),
 
     #[error("invalid command: {0}")]
     InvalidCommand(String),
