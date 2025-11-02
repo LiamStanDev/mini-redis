@@ -34,6 +34,13 @@ impl Resp {
         }
     }
 
+    pub fn extract_string(&self) -> Result<String> {
+        match self {
+            Resp::SimpleString(s) | Resp::BulkString(s) => Ok(s.clone()),
+            _ => Err(RedisError::ParseError),
+        }
+    }
+
     fn parse_simple_string(buf: &[u8]) -> Result<Option<(Resp, usize)>> {
         for i in 1..buf.len() - 1 {
             if buf[i] == b'\r' && buf[i + 1] == b'\n' {
@@ -110,92 +117,6 @@ impl Resp {
         }
 
         Ok(Some((Resp::Arrays(elements), i)))
-    }
-
-    pub fn parse_command(&self) -> Result<Command> {
-        match self {
-            Resp::Arrays(arr) => {
-                let cmd_str = match &arr[0] {
-                    Resp::SimpleString(s) | Resp::BulkString(s) => s,
-                    _ => {
-                        return Err(RedisError::InvalidCommand(
-                            "command must be a string".to_string(),
-                        ))
-                    }
-                };
-
-                match cmd_str.to_uppercase().as_str() {
-                    "PING" => Ok(Command::Ping),
-                    "ECHO" => {
-                        if arr.len() < 2 {
-                            return Err(RedisError::WrongArgCount(format!(
-                                "ECHO requires one argument"
-                            )));
-                        }
-
-                        match &arr[1] {
-                            Resp::SimpleString(s) | Resp::BulkString(s) => {
-                                Ok(Command::Echo(s.clone()))
-                            }
-                            _ => Err(RedisError::InvalidCommand(
-                                "wrong argument type".to_string(),
-                            )),
-                        }
-                    }
-                    "SET" => {
-                        if arr.len() < 3 {
-                            return Err(RedisError::InvalidCommand(
-                                "SET command requires two arguments".to_string(),
-                            ));
-                        }
-
-                        let key = match &arr[1] {
-                            Resp::SimpleString(s) | Resp::BulkString(s) => s.clone(),
-                            _ => {
-                                return Err(RedisError::InvalidCommand(
-                                    "command must be a string".to_string(),
-                                ))
-                            }
-                        };
-
-                        let value = match &arr[2] {
-                            Resp::SimpleString(s) | Resp::BulkString(s) => s.clone(),
-                            _ => {
-                                return Err(RedisError::InvalidCommand(
-                                    "command must be a string".to_string(),
-                                ))
-                            }
-                        };
-
-                        Ok(Command::Set(key, value))
-                    }
-                    "GET" => {
-                        if arr.len() < 2 {
-                            return Err(RedisError::InvalidCommand(
-                                "GET command requires one argument".to_string(),
-                            ));
-                        }
-
-                        let key = match &arr[1] {
-                            Resp::SimpleString(s) | Resp::BulkString(s) => s.clone(),
-                            _ => {
-                                return Err(RedisError::InvalidCommand(
-                                    "command must be a string".to_string(),
-                                ))
-                            }
-                        };
-
-                        Ok(Command::Get(key))
-                    }
-                    _ => Err(RedisError::InvalidCommand(cmd_str.to_string())),
-                }
-            }
-            Resp::SimpleString(s) | Resp::BulkString(s) => match s.to_uppercase().as_str() {
-                "PING" => Ok(Command::Ping),
-                _ => Err(RedisError::UnknownCommand(s.clone())),
-            },
-            _ => Err(RedisError::InvalidCommand("wrong command type".to_string())),
-        }
     }
 
     pub fn get_bytes(&self) -> Vec<u8> {

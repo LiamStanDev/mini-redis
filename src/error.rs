@@ -12,8 +12,11 @@ pub enum RedisError {
     #[error("invalid command: {0}")]
     InvalidCommand(String),
 
-    #[error("Protocol error: {0}")]
+    #[error("protocol error: {0}")]
     ProtocolError(String),
+
+    #[error("parse error")]
+    ParseError,
 
     // === 服務器內部錯誤（記錄日誌）===
     #[error("IO error: {0}")]

@@ -1,9 +1,8 @@
 use crate::error::{RedisError, Result};
+use crate::protocol::Resp;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tracing::{debug, info};
-
-use crate::protocol::Resp;
 
 pub struct Connection {
     stream: TcpStream,

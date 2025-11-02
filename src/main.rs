@@ -3,12 +3,14 @@
 mod connection;
 mod error;
 mod protocol;
-
-use std::collections::HashMap;
-use std::sync::Arc;
+mod storage;
 
 use error::Result;
 use protocol::{Command, Resp};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use storage::Storage;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
@@ -22,7 +24,7 @@ async fn main() {
 
     let listener = TcpListener::bind("127.0.0.1:6379").await.unwrap();
 
-    let storage = Arc::new(Mutex::new(HashMap::new()));
+    let storage = Arc::new(Mutex::new(Storage::new()));
 
     info!("Redis server listening on 127.0.0.1:6379");
 
@@ -48,17 +50,14 @@ async fn main() {
     }
 }
 
-async fn handle_connection(
-    mut conn: Connection,
-    storage: Arc<Mutex<HashMap<String, String>>>,
-) -> Result<()> {
+async fn handle_connection(mut conn: Connection, storage: Arc<Mutex<Storage>>) -> Result<()> {
     loop {
         let frame = match conn.read_frame().await? {
             Some(frame) => frame,
             None => return Ok(()),
         };
 
-        match frame.parse_command() {
+        match Command::from_frame(&frame) {
             Ok(cmd) => match cmd {
                 Command::Ping => {
                     conn.write_frame(&Resp::SimpleString("PONG".to_string()))
@@ -67,15 +66,16 @@ async fn handle_connection(
                 Command::Echo(msg) => {
                     conn.write_frame(&Resp::SimpleString(msg)).await?;
                 }
-                Command::Set(key, val) => {
+                Command::Set(key, val, opts) => {
                     let mut storage = storage.lock().await;
-                    storage.insert(key, val);
+                    let expiry = opts.px.map(Duration::from_millis);
+                    storage.set(&key, &val, expiry);
                     conn.write_frame(&Resp::SimpleString("OK".to_string()))
                         .await?;
                 }
                 Command::Get(key) => match storage.lock().await.get(&key) {
                     Some(val) => {
-                        conn.write_frame(&Resp::BulkString(val.clone())).await?;
+                        conn.write_frame(&Resp::BulkString(val.to_string())).await?;
                     }
                     None => {
                         conn.write_frame(&Resp::Null).await?;
